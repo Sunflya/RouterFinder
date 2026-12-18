@@ -59,7 +59,9 @@ enum ARPTable {
     /// 返回 IP -> MAC 映射（MAC 形如 "AA:BB:CC:DD:EE:FF"）
     static func read() -> [String: String] {
         var result: [String: String] = [:]
-        var mib: [Int32] = [CTL_NET, PF_ROUTE, 0, AF_INET, NET_RT_FLAGS, RTF_LLINFO]
+        // NET_RT_FLAGS = 2，RTF_LLINFO = 0x400。
+        // 注意：Swift 未导出 RTF_LLINFO 与 rt_msghdr，故用数值常量 + 手动解析字节流。
+        var mib: [Int32] = [CTL_NET, PF_ROUTE, 0, AF_INET, 2, 0x400]
         var needed = 0
         let first = mib.withUnsafeMutableBufferPointer { buf in
             sysctl(buf.baseAddress, UInt32(buf.count), nil, &needed, nil, 0)
@@ -74,29 +76,31 @@ enum ARPTable {
         }
         guard status == 0, needed <= buffer.count else { return result }
 
-        let headerSize = MemoryLayout<rt_msghdr>.size
-        let rtaDst: Int32 = 0x1
+        // Apple 设备均为小端；从字节流按小端读取 16/32 位整数，避免结构体对齐问题。
+        func u16(_ at: Int) -> UInt16 {
+            UInt16(buffer[at]) | (UInt16(buffer[at + 1]) << 8)
+        }
+        func u32(_ at: Int) -> UInt32 {
+            UInt32(buffer[at]) | (UInt32(buffer[at + 1]) << 8)
+                | (UInt32(buffer[at + 2]) << 16) | (UInt32(buffer[at + 3]) << 24)
+        }
+
+        // sizeof(rt_msghdr) 在 64 位 Darwin 上为 152；rtm_msglen @0(2B)，rtm_addrs @12(4B)
+        let headerSize = 152
         let rtaMax: Int32 = 0x2000
         var offset = 0
 
         while offset + headerSize <= needed {
-            // 用 memcpy 取 rt_msghdr，避免对齐陷阱
-            var hdr = rt_msghdr()
-            withUnsafeMutableBytes(of: &hdr) { dst in
-                buffer.withUnsafeBytes { src in
-                    memcpy(dst.baseAddress, src.baseAddress!.advanced(by: offset), headerSize)
-                }
-            }
-            let msglen = Int(hdr.rtm_msglen)
+            let msglen = Int(u16(offset))
             guard msglen >= headerSize, offset + msglen <= needed else { break }
             defer { offset += msglen }
 
-            let addrs = Int32(hdr.rtm_addrs)
+            let addrs = Int32(u32(offset + 12))
             var saOffset = offset + headerSize
             let msgEnd = offset + msglen
             var ip: String?
             var mac: String?
-            var bit: Int32 = rtaDst
+            var bit: Int32 = 0x1
 
             while saOffset < msgEnd && bit <= rtaMax {
                 defer { bit <<= 1 }
@@ -110,11 +114,11 @@ enum ARPTable {
                     let octets = (4..<8).map { buffer[saOffset + $0] }
                     ip = octets.map(String.init).joined(separator: ".")
                 } else if family == AF_LINK, saLen >= 8 {
-                    // sockaddr_dl: sdl_nlen 在偏移 5，sdl_alen 在偏移 6，sdl_data 从偏移 8 开始
+                    // sockaddr_dl: sdl_nlen @5，sdl_alen @6，sdl_data @8
                     let nlen = Int(buffer[saOffset + 5])
                     let alen = Int(buffer[saOffset + 6])
                     let dataStart = saOffset + 8
-                    if alen >= 6, dataStart + nlen + alen <= saOffset + saLen {
+                    if alen >= 6, dataStart + nlen + 6 <= saOffset + saLen {
                         let bytes = (0..<6).map { buffer[dataStart + nlen + $0] }
                         mac = bytes.map { String(format: "%02X", $0) }.joined(separator: ":")
                     }
