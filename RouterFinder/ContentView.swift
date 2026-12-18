@@ -39,7 +39,12 @@ struct ContentView: View {
                     }
                 }
 
-                Section("无线环境") {
+                Section("网络诊断") {
+                    NavigationLink {
+                        IPConflictView()
+                    } label: {
+                        Label("检测局域网 IP 冲突", systemImage: "exclamationmark.triangle")
+                    }
                     NavigationLink {
                         WifiView()
                     } label: {

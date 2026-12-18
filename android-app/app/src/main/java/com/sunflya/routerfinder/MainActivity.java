@@ -35,13 +35,17 @@ import java.util.concurrent.Future;
 public class MainActivity extends Activity {
     private Button scanButton;
     private Button wifiButton;
+    private Button conflictButton;
     private TextView statusText;
     private TextView summaryText;
     private TextView wifiSummary;
+    private TextView conflictSummary;
     private LinearLayout listBox;
     private LinearLayout wifiBox;
+    private LinearLayout conflictBox;
     private final Handler main = new Handler(Looper.getMainLooper());
     private volatile boolean scanning = false;
+    private volatile boolean conflictScanning = false;
     private List<Device> devices = new ArrayList<>();
 
     @Override
@@ -132,6 +136,38 @@ public class MainActivity extends Activity {
         wifiBox = new LinearLayout(this);
         wifiBox.setOrientation(LinearLayout.VERTICAL);
         root.addView(wifiBox, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        TextView conflictTitle = new TextView(this);
+        conflictTitle.setText("IP 冲突检测");
+        conflictTitle.setTextSize(17);
+        conflictTitle.setTextColor(Color.rgb(20, 28, 60));
+        LinearLayout.LayoutParams ctLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ctLp.setMargins(0, 28, 0, 10);
+        root.addView(conflictTitle, ctLp);
+
+        conflictButton = new Button(this);
+        conflictButton.setText("检测 IP 冲突");
+        conflictButton.setTextSize(15);
+        conflictButton.setBackgroundColor(Color.rgb(190, 60, 60));
+        conflictButton.setTextColor(Color.WHITE);
+        root.addView(conflictButton, ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        conflictButton.setOnClickListener(v -> detectConflicts());
+
+        conflictSummary = new TextView(this);
+        conflictSummary.setText("通过 ARP 采样比对 IP 与 MAC，发现重复占用的地址");
+        conflictSummary.setTextSize(12);
+        conflictSummary.setTextColor(Color.rgb(100, 110, 135));
+        LinearLayout.LayoutParams csLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        csLp.setMargins(0, 10, 0, 8);
+        root.addView(conflictSummary, csLp);
+
+        conflictBox = new LinearLayout(this);
+        conflictBox.setOrientation(LinearLayout.VERTICAL);
+        root.addView(conflictBox, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         setContentView(scroll);
@@ -245,6 +281,64 @@ public class MainActivity extends Activity {
         if (error != null) {
             statusText.setText(error);
             Toast.makeText(this, error, Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void detectConflicts() {
+        if (conflictScanning) return;
+        final NetworkInfo info = NetworkInfo.from(this);
+        if (info == null) {
+            conflictSummary.setText("未检测到 Wi-Fi 连接，请连接局域网后重试");
+            return;
+        }
+        conflictScanning = true;
+        conflictButton.setEnabled(false);
+        conflictButton.setText("检测中…");
+        conflictSummary.setText("正在触发 ARP 解析并采样…");
+        conflictBox.removeAllViews();
+
+        new Thread(() -> {
+            final IPConflictScanner.Report report = IPConflictScanner.detect(
+                    getApplicationContext(), info, 3, (value, text) ->
+                            main.post(() -> conflictSummary.setText(text)));
+            main.post(() -> {
+                renderConflicts(report);
+                conflictScanning = false;
+                conflictButton.setEnabled(true);
+                conflictButton.setText("重新检测 IP 冲突");
+            });
+        }).start();
+    }
+
+    private void renderConflicts(IPConflictScanner.Report report) {
+        conflictBox.removeAllViews();
+        conflictSummary.setText(report.diagnostic
+                + " · 探测 " + report.checkedIPs + " IP / ARP " + report.arpEntries + " 条"
+                + " · 本机 MAC " + (report.localMAC == null ? "未知" : report.localMAC));
+
+        if (report.conflicts.isEmpty()) {
+            TextView empty = new TextView(this);
+            empty.setText("未发现冲突。");
+            empty.setTextColor(Color.rgb(110, 115, 130));
+            conflictBox.addView(empty);
+            return;
+        }
+        for (final IPConflictScanner.Conflict c : report.conflicts) {
+            TextView row = new TextView(this);
+            row.setText(c.kind.label + " · " + c.title() + "\n"
+                    + "MAC: " + String.join(", ", c.macs) + "\n" + c.detail());
+            row.setTextSize(13);
+            row.setTextColor(c.isCritical() ? Color.rgb(190, 55, 55) : Color.rgb(170, 105, 0));
+            row.setPadding(18, 14, 18, 14);
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(Color.WHITE);
+            bg.setCornerRadius(12);
+            bg.setStroke(1, c.isCritical() ? Color.rgb(235, 190, 190) : Color.rgb(235, 215, 180));
+            row.setBackground(bg);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.setMargins(0, 0, 0, 8);
+            conflictBox.addView(row, lp);
         }
     }
 

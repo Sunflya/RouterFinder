@@ -7,6 +7,18 @@
 
 两个平台都支持主动 DHCP Discover/Offer 探测，能确凿判断某台设备是否真的在运行 DHCP 服务器。
 
+### v1.4 更新：局域网 IP 冲突检测（新增）
+
+- 新增 **「检测 IP 冲突」** 功能（iOS 在「网络诊断」分区，Android 在主页底部按钮），用于发现局域网里**被多台设备重复占用的 IP**。
+- 检测三类线索：
+  1. **IP 冲突（高危）**：同一个 IP 在采样中对应了多个不同 MAC —— 典型的静态 IP 撞车或 ARP 欺骗；
+  2. **本机 IP 被占用（高危）**：ARP 表里本机地址对应的 MAC 与本机真实 MAC 不一致，说明有人冒用了本机 IP；
+  3. **MAC 多 IP（提示）**：同一个网卡出现在多个 IP 上，可能是单网卡多 IP / 虚拟机，也可能是 MAC 克隆。
+- 检测原理：主动向网段内每个 IP 发一个**空 UDP 包**（端口无需开放），促使内核发起 ARP 解析；连续多轮读取 ARP 表，统计每个 IP 出现过的 MAC 集合并做 IP↔MAC 双向比对。
+  - iOS 通过 `sysctl(PF_ROUTE, NET_RT_FLAGS, RTF_LLINFO)` 读取邻居表，并从 `en0/en1` 取本机 MAC；
+  - Android 读取 `/proc/net/arp`，并从 `WifiManager` / `sysfs` 取本机 MAC。
+- **局限（务必了解）**：受移动端权限限制，两端都**无法发送原始 ARP 帧**，只能观察内核 ARP 缓存。因此对已固化缓存的冲突、或完全不回应 ARP 的"静默"设备可能无法发现——这是启发式检测，结果是"线索"而非绝对结论。非越狱 iOS 通常读不到邻居表，会提示 ARP 表为空（本项目 iOS 为越狱版，具备 `no-sandbox` 权限，可正常读取）。
+
 ### v1.2 / 1.3 更新
 
 - **扫描提速**：DHCP 广播探测与设备扫描改为并行；主机发现改成两阶段（先用 80/443/1900 三个高命中端口快速筛活跃主机，再只对它们做完整端口指纹），并缩短超时、提高并发。典型网络从十几秒降到几秒。
@@ -66,7 +78,11 @@ RouterFinder/                              ← 仓库根目录
     ├── NetworkInfo.swift
     ├── SubnetScanner.swift
     ├── BonjourScanner.swift
-    └── ScannerViewModel.swift
+    ├── ScannerViewModel.swift
+    ├── DHCPProber.swift
+    ├── WifiView.swift
+    ├── IPConflictScanner.swift              # v1.4 新增：IP 冲突检测逻辑
+    └── IPConflictView.swift                 # v1.4 新增：IP 冲突检测界面
 ```
 
 > ⚠️ 之前 GitHub 上报错
